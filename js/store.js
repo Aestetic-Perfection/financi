@@ -5,7 +5,6 @@
 
   const STORAGE_DATA_KEY = 'financi_data_v1';
   const STORAGE_META_KEY = 'financi_meta_v1';
-  const STORAGE_SUPA_KEY = 'financi_supabase_cfg_v1';
 
   const DEFAULT_STARTER_CATEGORIES = [
     { name: 'Faculdade', color: '#6366f1' },
@@ -18,15 +17,42 @@
     { title: 'Recebimento Dia 20', day_of_month: 20 }
   ];
 
+  function translateFirebaseError(err) {
+    const code = (err && err.code) || '';
+    switch (code) {
+      case 'auth/invalid-credential':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return 'E-mail ou senha incorretos.';
+      case 'auth/email-already-in-use':
+        return 'Este e-mail já tem uma conta cadastrada. Clique em "Entrar".';
+      case 'auth/weak-password':
+        return 'A senha precisa ter pelo menos 6 caracteres.';
+      case 'auth/invalid-email':
+        return 'Informe um endereço de e-mail válido.';
+      case 'auth/too-many-requests':
+        return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
+      case 'auth/network-request-failed':
+        return 'Sem conexão com a internet no momento.';
+      case 'permission-denied':
+        return 'Permissão negada no banco de dados. Faça login novamente.';
+      default:
+        return (err && err.message) || 'Ocorreu um erro na sincronização.';
+    }
+  }
+
   class FinanciStore {
     constructor() {
       this.data = { months: [], incomes: [], categories: [], expenses: [] };
       this.meta = { seeded: false, lastYear: (global.FINANCI_CONFIG && global.FINANCI_CONFIG.DEFAULT_YEAR) || 2027 };
-      this.supabase = null;
+      this.auth = null;
+      this.db = null;
       this.user = null;
       this.mode = 'local'; // 'local' | 'cloud'
       this.syncing = false;
       this.listeners = new Set();
+      this._unsubscribers = [];
+      this._cloudSeedAttempted = false;
     }
 
     subscribe(fn) {
@@ -40,43 +66,42 @@
       });
     }
 
-    getSupabaseConfig() {
-      const fileCfg = global.FINANCI_CONFIG || {};
-      let saved = {};
+    getCloudConfig() {
+      const fb = global.FINANCI_CONFIG && global.FINANCI_CONFIG.FIREBASE;
+      const configured = Boolean(fb && fb.apiKey && fb.projectId && fb.appId);
+      const sdkLoaded = Boolean(global.firebase && typeof global.firebase.initializeApp === 'function');
+      return { configured, sdkLoaded, projectId: fb ? fb.projectId : '' };
+    }
+
+    _initFirebase() {
+      const cfg = this.getCloudConfig();
+      if (!cfg.configured || !cfg.sdkLoaded) return false;
       try {
-        saved = JSON.parse(localStorage.getItem(STORAGE_SUPA_KEY) || '{}');
-      } catch (_) {}
-      const url = (fileCfg.SUPABASE_URL || saved.url || '').trim();
-      const anonKey = (fileCfg.SUPABASE_ANON_KEY || saved.anonKey || '').trim();
-      const fromFile = Boolean(fileCfg.SUPABASE_URL && fileCfg.SUPABASE_ANON_KEY);
-      return { url, anonKey, configured: Boolean(url && anonKey), fromFile };
+        if (!global.firebase.apps || global.firebase.apps.length === 0) {
+          global.firebase.initializeApp(global.FINANCI_CONFIG.FIREBASE);
+        }
+        this.auth = global.firebase.auth();
+        this.db = global.firebase.firestore();
+        // Enable offline cache quietly if supported
+        try {
+          this.db.enablePersistence({ synchronizeTabs: true }).catch(() => {});
+        } catch (_) {}
+        return true;
+      } catch (e) {
+        console.warn('Falha ao inicializar Firebase:', e);
+        return false;
+      }
     }
 
-    saveSupabaseConfig(url, anonKey) {
-      const cleanUrl = String(url || '').trim().replace(/\/+$/, '');
-      const cleanKey = String(anonKey || '').trim();
-      if (!cleanUrl || !cleanKey) {
-        localStorage.removeItem(STORAGE_SUPA_KEY);
-      } else {
-        localStorage.setItem(STORAGE_SUPA_KEY, JSON.stringify({ url: cleanUrl, anonKey: cleanKey }));
-      }
-      this._initSupabaseClient();
-      this.emit();
+    _userCol(name) {
+      return this.db.collection('users').doc(this.user.uid).collection(name);
     }
 
-    _initSupabaseClient() {
-      const cfg = this.getSupabaseConfig();
-      if (cfg.configured && global.supabase && typeof global.supabase.createClient === 'function') {
-        this.supabase = global.supabase.createClient(cfg.url, cfg.anonKey, {
-          auth: {
-            persistSession: true,
-            autoRefreshToken: true,
-            detectSessionInUrl: true
-          }
-        });
-      } else {
-        this.supabase = null;
-      }
+    _detachListeners() {
+      this._unsubscribers.forEach((u) => {
+        try { u(); } catch (_) {}
+      });
+      this._unsubscribers = [];
     }
 
     _loadLocal() {
@@ -90,6 +115,8 @@
             categories: Array.isArray(parsed.categories) ? parsed.categories : [],
             expenses: Array.isArray(parsed.expenses) ? parsed.expenses : []
           };
+        } else {
+          this.data = { months: [], incomes: [], categories: [], expenses: [] };
         }
         const rawMeta = localStorage.getItem(STORAGE_META_KEY);
         if (rawMeta) {
@@ -122,33 +149,40 @@
 
     async init() {
       this._loadLocal();
-      this._initSupabaseClient();
+      const hasFirebase = this._initFirebase();
 
-      if (this.supabase) {
-        try {
-          const { data: sessionData } = await this.supabase.auth.getSession();
-          if (sessionData && sessionData.session && sessionData.session.user) {
-            this.user = sessionData.session.user;
-            this.mode = 'cloud';
-            await this.syncFromCloud();
-            this.supabase.auth.onAuthStateChange(async (_event, session) => {
-              const prevUserId = this.user ? this.user.id : null;
-              const nextUserId = session && session.user ? session.user.id : null;
-              this.user = session ? session.user : null;
-              if (nextUserId && nextUserId !== prevUserId) {
-                this.mode = 'cloud';
-                await this.syncFromCloud();
-              } else if (!nextUserId && prevUserId) {
-                this.mode = 'local';
-                this._loadLocal();
-                this.emit();
+      if (hasFirebase && this.auth) {
+        await new Promise((resolve) => {
+          let resolved = false;
+          this.auth.onAuthStateChanged(async (user) => {
+            const prevUid = this.user ? this.user.uid : null;
+            const nextUid = user ? user.uid : null;
+            this.user = user || null;
+
+            if (nextUid && nextUid !== prevUid) {
+              this.mode = 'cloud';
+              this._cloudSeedAttempted = false;
+              await this._startRealtimeSync();
+            } else if (!nextUid) {
+              this._detachListeners();
+              this.mode = 'local';
+              this._loadLocal();
+              if (!this.meta.seeded && this.data.months.length === 0) {
+                const defaultYear = (global.FINANCI_CONFIG && global.FINANCI_CONFIG.DEFAULT_YEAR) || 2027;
+                await this.createMonth(defaultYear, 1, null, { silent: true });
+                this.meta.seeded = true;
+                this._saveLocal();
               }
-            });
-            return;
-          }
-        } catch (err) {
-          console.warn('Supabase session check failed, falling back to local mode:', err);
-        }
+              this.emit();
+            }
+
+            if (!resolved) {
+              resolved = true;
+              resolve();
+            }
+          });
+        });
+        return;
       }
 
       this.mode = 'local';
@@ -161,34 +195,137 @@
       this.emit();
     }
 
+    async _startRealtimeSync() {
+      if (!this.db || !this.user) return;
+      this._detachListeners();
+      this.syncing = true;
+      this.emit();
+
+      const loaded = { months: false, incomes: false, categories: false, expenses: false };
+
+      await new Promise((resolve) => {
+        let initialDone = false;
+
+        const checkInitial = async () => {
+          if (initialDone) return;
+          if (loaded.months && loaded.incomes && loaded.categories && loaded.expenses) {
+            initialDone = true;
+            this.syncing = false;
+            if (this.data.months.length === 0 && !this._cloudSeedAttempted) {
+              this._cloudSeedAttempted = true;
+              try {
+                const defaultYear = (global.FINANCI_CONFIG && global.FINANCI_CONFIG.DEFAULT_YEAR) || 2027;
+                await this.createMonth(defaultYear, 1, null, { silent: true });
+              } catch (e) {
+                console.warn('Seed inicial na nuvem falhou:', e);
+              }
+            }
+            this.emit();
+            resolve();
+          }
+        };
+
+        const bindCol = (colName, mapFn) => {
+          const unsub = this._userCol(colName).onSnapshot(
+            (snap) => {
+              this.data[colName] = snap.docs.map((d) => mapFn(d.id, d.data()));
+              loaded[colName] = true;
+              if (initialDone) {
+                this.emit();
+              } else {
+                checkInitial();
+              }
+            },
+            (err) => {
+              console.error(`Firestore listener error (${colName}):`, err);
+              loaded[colName] = true;
+              checkInitial();
+            }
+          );
+          this._unsubscribers.push(unsub);
+        };
+
+        bindCol('months', (id, d) => ({
+          id,
+          year: Number(d.year),
+          month: Number(d.month),
+          created_at: d.created_at || ''
+        }));
+
+        bindCol('incomes', (id, d) => ({
+          id,
+          month_id: d.month_id,
+          title: d.title || '',
+          amount: Number(d.amount) || 0,
+          day_of_month: Number(d.day_of_month) || 5,
+          date: d.date || '',
+          notes: d.notes || '',
+          sort_order: Number(d.sort_order) || 0,
+          created_at: d.created_at || ''
+        }));
+
+        bindCol('categories', (id, d) => ({
+          id,
+          month_id: d.month_id,
+          name: d.name || '',
+          color: d.color || '#3b82f6',
+          sort_order: Number(d.sort_order) || 0,
+          created_at: d.created_at || ''
+        }));
+
+        bindCol('expenses', (id, d) => ({
+          id,
+          month_id: d.month_id,
+          category_id: d.category_id,
+          description: d.description || '',
+          amount: Number(d.amount) || 0,
+          date: d.date || '',
+          created_at: d.created_at || ''
+        }));
+      });
+    }
+
+    async syncFromCloud() {
+      if (!this.db || !this.user) return;
+      await this._startRealtimeSync();
+    }
+
     // -------------------------------------------------------------------------
-    // Cloud Authentication & Sync
+    // Cloud Authentication
     // -------------------------------------------------------------------------
     async signIn(email, password) {
-      if (!this.supabase) throw new Error('Supabase não está configurado.');
-      const { data, error } = await this.supabase.auth.signInWithPassword({ email, password });
-      if (error) throw error;
-      this.user = data.user;
-      this.mode = 'cloud';
-      await this.syncFromCloud();
-      return data.user;
+      if (!this.auth) throw new Error('Firebase não está disponível no momento.');
+      try {
+        const res = await this.auth.signInWithEmailAndPassword(email, password);
+        return res.user;
+      } catch (err) {
+        throw new Error(translateFirebaseError(err));
+      }
     }
 
     async signUp(email, password) {
-      if (!this.supabase) throw new Error('Supabase não está configurado.');
-      const { data, error } = await this.supabase.auth.signUp({ email, password });
-      if (error) throw error;
-      if (data.session && data.user) {
-        this.user = data.user;
-        this.mode = 'cloud';
-        await this.syncFromCloud();
+      if (!this.auth) throw new Error('Firebase não está disponível no momento.');
+      try {
+        const res = await this.auth.createUserWithEmailAndPassword(email, password);
+        return res.user;
+      } catch (err) {
+        throw new Error(translateFirebaseError(err));
       }
-      return data;
+    }
+
+    async sendPasswordReset(email) {
+      if (!this.auth) throw new Error('Firebase não está disponível no momento.');
+      try {
+        await this.auth.sendPasswordResetEmail(email);
+      } catch (err) {
+        throw new Error(translateFirebaseError(err));
+      }
     }
 
     async signOut() {
-      if (this.supabase) {
-        await this.supabase.auth.signOut();
+      this._detachListeners();
+      if (this.auth) {
+        await this.auth.signOut();
       }
       this.user = null;
       this.mode = 'local';
@@ -196,43 +333,8 @@
       this.emit();
     }
 
-    async syncFromCloud() {
-      if (!this.supabase || !this.user) return;
-      this.syncing = true;
-      this.emit();
-      try {
-        const [mRes, iRes, cRes, eRes] = await Promise.all([
-          this.supabase.from('months').select('*').order('year', { ascending: true }).order('month', { ascending: true }),
-          this.supabase.from('incomes').select('*').order('sort_order', { ascending: true }),
-          this.supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-          this.supabase.from('expenses').select('*').order('date', { ascending: true })
-        ]);
-
-        if (mRes.error) throw mRes.error;
-        if (iRes.error) throw iRes.error;
-        if (cRes.error) throw cRes.error;
-        if (eRes.error) throw eRes.error;
-
-        this.data = {
-          months: mRes.data || [],
-          incomes: (iRes.data || []).map((x) => ({ ...x, amount: Number(x.amount) || 0 })),
-          categories: cRes.data || [],
-          expenses: (eRes.data || []).map((x) => ({ ...x, amount: Number(x.amount) || 0 }))
-        };
-
-        // If brand new cloud account with 0 months, seed Janeiro 2027 automatically
-        if (this.data.months.length === 0) {
-          const defaultYear = (global.FINANCI_CONFIG && global.FINANCI_CONFIG.DEFAULT_YEAR) || 2027;
-          await this.createMonth(defaultYear, 1, null, { silent: true });
-        }
-      } finally {
-        this.syncing = false;
-        this.emit();
-      }
-    }
-
     async migrateLocalToCloud() {
-      if (!this.supabase || !this.user) {
+      if (!this.db || !this.user) {
         throw new Error('Faça login na nuvem antes de enviar seus dados locais.');
       }
       const raw = localStorage.getItem(STORAGE_DATA_KEY);
@@ -245,78 +347,74 @@
       this.syncing = true;
       this.emit();
       try {
-        const monthIdMap = new Map();
+        let migratedMonths = 0;
         const catIdMap = new Map();
 
         for (const lm of localData.months) {
-          const existing = this.data.months.find((m) => m.year === lm.year && m.month === lm.month);
-          if (existing) {
-            // Skip duplicate year/month so we don't clobber existing cloud data
-            continue;
-          }
+          const existing = this.data.months.find((m) => m.year === Number(lm.year) && m.month === Number(lm.month));
+          if (existing) continue;
+
+          const batch = this.db.batch();
           const newMonthId = U.uuid();
-          const { error: mErr } = await this.supabase.from('months').insert({
-            id: newMonthId,
-            user_id: this.user.id,
-            year: lm.year,
-            month: lm.month
+          const nowIso = new Date().toISOString();
+
+          batch.set(this._userCol('months').doc(newMonthId), {
+            year: Math.trunc(Number(lm.year)),
+            month: Math.trunc(Number(lm.month)),
+            created_at: String(lm.created_at || nowIso).slice(0, 40)
           });
-          if (mErr) throw mErr;
-          monthIdMap.set(lm.id, newMonthId);
 
           const lIncomes = (localData.incomes || []).filter((i) => i.month_id === lm.id);
-          if (lIncomes.length) {
-            const rows = lIncomes.map((i, idx) => ({
-              id: U.uuid(),
-              user_id: this.user.id,
+          lIncomes.forEach((i, idx) => {
+            const incId = U.uuid();
+            const day = Math.max(1, Math.min(31, Math.trunc(Number(i.day_of_month) || 5)));
+            batch.set(this._userCol('incomes').doc(incId), {
               month_id: newMonthId,
-              title: i.title,
-              amount: Number(i.amount) || 0,
-              day_of_month: Number(i.day_of_month) || 5,
-              date: i.date || U.makeDateISO(lm.year, lm.month, i.day_of_month || 5),
-              notes: i.notes || '',
-              sort_order: typeof i.sort_order === 'number' ? i.sort_order : idx
-            }));
-            const { error: iErr } = await this.supabase.from('incomes').insert(rows);
-            if (iErr) throw iErr;
-          }
+              title: String(i.title || 'Recebimento').trim().slice(0, 120) || 'Recebimento',
+              amount: Math.max(0, Number(i.amount) || 0),
+              day_of_month: day,
+              date: String(i.date || U.makeDateISO(lm.year, lm.month, day)).slice(0, 20),
+              notes: String(i.notes || '').slice(0, 500),
+              sort_order: Math.max(0, Math.trunc(typeof i.sort_order === 'number' ? i.sort_order : idx)),
+              created_at: String(i.created_at || nowIso).slice(0, 40)
+            });
+          });
 
           const lCats = (localData.categories || []).filter((c) => c.month_id === lm.id);
-          if (lCats.length) {
-            const rows = lCats.map((c, idx) => {
-              const newCatId = U.uuid();
-              catIdMap.set(c.id, newCatId);
-              return {
-                id: newCatId,
-                user_id: this.user.id,
-                month_id: newMonthId,
-                name: c.name,
-                color: c.color || '#3b82f6',
-                sort_order: typeof c.sort_order === 'number' ? c.sort_order : idx
-              };
+          lCats.forEach((c, idx) => {
+            const newCatId = U.uuid();
+            catIdMap.set(c.id, newCatId);
+            batch.set(this._userCol('categories').doc(newCatId), {
+              month_id: newMonthId,
+              name: String(c.name || 'Categoria').trim().slice(0, 80) || 'Categoria',
+              color: String(c.color || '#3b82f6').slice(0, 30),
+              sort_order: Math.max(0, Math.trunc(typeof c.sort_order === 'number' ? c.sort_order : idx)),
+              created_at: String(c.created_at || nowIso).slice(0, 40)
             });
-            const { error: cErr } = await this.supabase.from('categories').insert(rows);
-            if (cErr) throw cErr;
-          }
+          });
 
           const lExps = (localData.expenses || []).filter((e) => e.month_id === lm.id && catIdMap.has(e.category_id));
-          if (lExps.length) {
-            const rows = lExps.map((e) => ({
-              id: U.uuid(),
-              user_id: this.user.id,
+          lExps.forEach((e) => {
+            const amt = Number(e.amount) || 0;
+            if (amt <= 0) return;
+            const expId = U.uuid();
+            batch.set(this._userCol('expenses').doc(expId), {
               month_id: newMonthId,
               category_id: catIdMap.get(e.category_id),
-              description: e.description || '',
-              amount: Number(e.amount) || 0,
-              date: e.date || U.makeDateISO(lm.year, lm.month, 1)
-            }));
-            const { error: eErr } = await this.supabase.from('expenses').insert(rows);
-            if (eErr) throw eErr;
-          }
+              description: String(e.description || '').slice(0, 200),
+              amount: amt,
+              date: String(e.date || U.makeDateISO(lm.year, lm.month, 1)).slice(0, 20),
+              created_at: String(e.created_at || nowIso).slice(0, 40)
+            });
+          });
+
+          await batch.commit();
+          migratedMonths += 1;
         }
 
-        await this.syncFromCloud();
-        return monthIdMap.size;
+        return migratedMonths;
+      } catch (err) {
+        throw new Error(translateFirebaseError(err));
       } finally {
         this.syncing = false;
         this.emit();
@@ -349,10 +447,8 @@
     findPreviousMonth(year, month) {
       const targetKey = year * 12 + month;
       const sorted = this.getAllMonthsSorted();
-      // Prefer the closest existing month BEFORE target
       const before = sorted.filter((m) => (m.year * 12 + m.month) < targetKey);
       if (before.length > 0) return before[before.length - 1];
-      // Otherwise, fallback to the most recent month available
       return sorted.length > 0 ? sorted[sorted.length - 1] : null;
     }
 
@@ -393,12 +489,7 @@
         const items = expenses.filter((e) => e.category_id === cat.id);
         const total = items.reduce((acc, e) => acc + (Number(e.amount) || 0), 0);
         const percent = totalExpenses > 0 ? (total / totalExpenses) * 100 : 0;
-        return {
-          category: cat,
-          items,
-          total,
-          percent
-        };
+        return { category: cat, items, total, percent };
       });
 
       return {
@@ -417,8 +508,8 @@
     // Mutations — Months
     // -------------------------------------------------------------------------
     async createMonth(year, month, sourceMonthId, opts) {
-      const y = Number(year);
-      const m = Number(month);
+      const y = Math.trunc(Number(year));
+      const m = Math.trunc(Number(month));
       const exists = this.data.months.find((x) => x.year === y && x.month === m);
       if (exists) {
         throw new Error(`${U.MONTH_NAMES[m - 1]} de ${y} já existe.`);
@@ -428,101 +519,116 @@
         ? this.getMonthById(sourceMonthId)
         : this.findPreviousMonth(y, m);
 
+      const nowIso = new Date().toISOString();
       const monthObj = {
         id: U.uuid(),
         year: y,
         month: m,
-        created_at: new Date().toISOString()
+        created_at: nowIso
       };
 
-      // Clone categories from previous month (preserving exact sort_order!) or seed defaults
       const prevCategories = sourceMonth ? this.getCategories(sourceMonth.id) : [];
       const newCategories = (prevCategories.length > 0 ? prevCategories : DEFAULT_STARTER_CATEGORIES).map((c, idx) => ({
         id: U.uuid(),
         month_id: monthObj.id,
-        name: c.name,
-        color: c.color,
+        name: String(c.name).trim().slice(0, 80),
+        color: String(c.color || '#3b82f6').slice(0, 30),
         sort_order: idx,
-        created_at: new Date().toISOString()
+        created_at: nowIso
       }));
 
-      // Clone income slots (Day 5, Day 20, or previous month's slots) with amount 0
       const prevIncomes = sourceMonth ? this.getIncomes(sourceMonth.id) : [];
       const incomeTemplates = prevIncomes.length > 0
         ? prevIncomes.map((i) => ({ title: i.title, day_of_month: i.day_of_month || U.getDayFromISO(i.date) || 5 }))
         : DEFAULT_STARTER_INCOMES;
 
-      const newIncomes = incomeTemplates.map((inc, idx) => ({
-        id: U.uuid(),
-        month_id: monthObj.id,
-        title: inc.title,
-        amount: 0,
-        day_of_month: inc.day_of_month,
-        date: U.makeDateISO(y, m, inc.day_of_month),
-        notes: '',
-        sort_order: idx,
-        created_at: new Date().toISOString()
-      }));
+      const newIncomes = incomeTemplates.map((inc, idx) => {
+        const day = Math.max(1, Math.min(31, Math.trunc(Number(inc.day_of_month) || 5)));
+        return {
+          id: U.uuid(),
+          month_id: monthObj.id,
+          title: String(inc.title || 'Recebimento').trim().slice(0, 120),
+          amount: 0,
+          day_of_month: day,
+          date: U.makeDateISO(y, m, day),
+          notes: '',
+          sort_order: idx,
+          created_at: nowIso
+        };
+      });
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error: mErr } = await this.supabase.from('months').insert({
-          id: monthObj.id,
-          user_id: this.user.id,
-          year: y,
-          month: m
-        });
-        if (mErr) throw mErr;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          const batch = this.db.batch();
+          batch.set(this._userCol('months').doc(monthObj.id), {
+            year: monthObj.year,
+            month: monthObj.month,
+            created_at: monthObj.created_at
+          });
 
-        if (newCategories.length) {
-          const { error: cErr } = await this.supabase.from('categories').insert(
-            newCategories.map((c) => ({
-              id: c.id,
-              user_id: this.user.id,
+          newCategories.forEach((c) => {
+            batch.set(this._userCol('categories').doc(c.id), {
               month_id: c.month_id,
               name: c.name,
               color: c.color,
-              sort_order: c.sort_order
-            }))
-          );
-          if (cErr) throw cErr;
-        }
+              sort_order: c.sort_order,
+              created_at: c.created_at
+            });
+          });
 
-        if (newIncomes.length) {
-          const { error: iErr } = await this.supabase.from('incomes').insert(
-            newIncomes.map((i) => ({
-              id: i.id,
-              user_id: this.user.id,
+          newIncomes.forEach((i) => {
+            batch.set(this._userCol('incomes').doc(i.id), {
               month_id: i.month_id,
               title: i.title,
               amount: i.amount,
               day_of_month: i.day_of_month,
               date: i.date,
               notes: i.notes,
-              sort_order: i.sort_order
-            }))
-          );
-          if (iErr) throw iErr;
+              sort_order: i.sort_order,
+              created_at: i.created_at
+            });
+          });
+
+          await batch.commit();
+          return monthObj;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
         }
       }
 
       this.data.months.push(monthObj);
       this.data.categories.push(...newCategories);
       this.data.incomes.push(...newIncomes);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       if (!opts || !opts.silent) this.emit();
       return monthObj;
     }
 
     async deleteMonth(monthId) {
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('months').delete().eq('id', monthId);
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          const batch = this.db.batch();
+          batch.delete(this._userCol('months').doc(monthId));
+          this.data.incomes.filter((i) => i.month_id === monthId).forEach((i) => {
+            batch.delete(this._userCol('incomes').doc(i.id));
+          });
+          this.data.categories.filter((c) => c.month_id === monthId).forEach((c) => {
+            batch.delete(this._userCol('categories').doc(c.id));
+          });
+          this.data.expenses.filter((e) => e.month_id === monthId).forEach((e) => {
+            batch.delete(this._userCol('expenses').doc(e.id));
+          });
+          await batch.commit();
+          return;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
       this.data.months = this.data.months.filter((m) => m.id !== monthId);
       this.data.incomes = this.data.incomes.filter((i) => i.month_id !== monthId);
       this.data.categories = this.data.categories.filter((c) => c.month_id !== monthId);
       this.data.expenses = this.data.expenses.filter((e) => e.month_id !== monthId);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
     }
 
@@ -533,36 +639,39 @@
       const m = this.getMonthById(monthId);
       if (!m) throw new Error('Mês não encontrado.');
       const existing = this.getIncomes(monthId);
-      const day = U.getDayFromISO(date);
+      const day = Math.max(1, Math.min(31, Math.trunc(U.getDayFromISO(date) || 5)));
       const item = {
         id: U.uuid(),
         month_id: monthId,
-        title: String(title || 'Recebimento').trim(),
+        title: String(title || 'Recebimento').trim().slice(0, 120) || 'Recebimento',
         amount: U.parseCurrency(amount),
         day_of_month: day,
-        date: date || U.makeDateISO(m.year, m.month, day),
-        notes: String(notes || '').trim(),
+        date: String(date || U.makeDateISO(m.year, m.month, day)).slice(0, 20),
+        notes: String(notes || '').trim().slice(0, 500),
         sort_order: existing.length,
         created_at: new Date().toISOString()
       };
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('incomes').insert({
-          id: item.id,
-          user_id: this.user.id,
-          month_id: item.month_id,
-          title: item.title,
-          amount: item.amount,
-          day_of_month: item.day_of_month,
-          date: item.date,
-          notes: item.notes,
-          sort_order: item.sort_order
-        });
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('incomes').doc(item.id).set({
+            month_id: item.month_id,
+            title: item.title,
+            amount: item.amount,
+            day_of_month: item.day_of_month,
+            date: item.date,
+            notes: item.notes,
+            sort_order: item.sort_order,
+            created_at: item.created_at
+          });
+          return item;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.incomes.push(item);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return item;
     }
@@ -571,43 +680,49 @@
       const idx = this.data.incomes.findIndex((i) => i.id === incomeId);
       if (idx === -1) return;
       const current = this.data.incomes[idx];
-      const nextDate = updates.date !== undefined ? updates.date : current.date;
+      const nextDate = updates.date !== undefined ? String(updates.date).slice(0, 20) : current.date;
+      const nextDay = nextDate ? Math.max(1, Math.min(31, Math.trunc(U.getDayFromISO(nextDate) || 5))) : current.day_of_month;
       const next = {
         ...current,
-        title: updates.title !== undefined ? String(updates.title).trim() : current.title,
+        title: updates.title !== undefined ? (String(updates.title).trim().slice(0, 120) || 'Recebimento') : current.title,
         amount: updates.amount !== undefined ? U.parseCurrency(updates.amount) : current.amount,
         date: nextDate,
-        day_of_month: nextDate ? U.getDayFromISO(nextDate) : current.day_of_month,
-        notes: updates.notes !== undefined ? String(updates.notes).trim() : current.notes
+        day_of_month: nextDay,
+        notes: updates.notes !== undefined ? String(updates.notes).trim().slice(0, 500) : current.notes
       };
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase
-          .from('incomes')
-          .update({
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('incomes').doc(incomeId).update({
             title: next.title,
             amount: next.amount,
             day_of_month: next.day_of_month,
             date: next.date,
             notes: next.notes
-          })
-          .eq('id', incomeId);
-        if (error) throw error;
+          });
+          return next;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.incomes[idx] = next;
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return next;
     }
 
     async deleteIncome(incomeId) {
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('incomes').delete().eq('id', incomeId);
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('incomes').doc(incomeId).delete();
+          return;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
       this.data.incomes = this.data.incomes.filter((i) => i.id !== incomeId);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
     }
 
@@ -616,30 +731,34 @@
     // -------------------------------------------------------------------------
     async addCategory(monthId, { name, color }) {
       const existing = this.getCategories(monthId);
+      const cleanName = String(name || '').trim().slice(0, 80);
+      if (!cleanName) throw new Error('Informe o nome da categoria.');
       const item = {
         id: U.uuid(),
         month_id: monthId,
-        name: String(name || '').trim(),
-        color: color || U.nextColor(existing.map((c) => c.color)),
+        name: cleanName,
+        color: String(color || U.nextColor(existing.map((c) => c.color))).slice(0, 30),
         sort_order: existing.length,
         created_at: new Date().toISOString()
       };
-      if (!item.name) throw new Error('Informe o nome da categoria.');
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('categories').insert({
-          id: item.id,
-          user_id: this.user.id,
-          month_id: item.month_id,
-          name: item.name,
-          color: item.color,
-          sort_order: item.sort_order
-        });
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('categories').doc(item.id).set({
+            month_id: item.month_id,
+            name: item.name,
+            color: item.color,
+            sort_order: item.sort_order,
+            created_at: item.created_at
+          });
+          return item;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.categories.push(item);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return item;
     }
@@ -648,35 +767,49 @@
       const idx = this.data.categories.findIndex((c) => c.id === categoryId);
       if (idx === -1) return;
       const current = this.data.categories[idx];
+      const nextName = updates.name !== undefined ? String(updates.name).trim().slice(0, 80) : current.name;
+      if (!nextName) throw new Error('Informe o nome da categoria.');
       const next = {
         ...current,
-        name: updates.name !== undefined ? String(updates.name).trim() : current.name,
-        color: updates.color !== undefined ? updates.color : current.color
+        name: nextName,
+        color: updates.color !== undefined ? String(updates.color).slice(0, 30) : current.color
       };
-      if (!next.name) throw new Error('Informe o nome da categoria.');
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase
-          .from('categories')
-          .update({ name: next.name, color: next.color })
-          .eq('id', categoryId);
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('categories').doc(categoryId).update({
+            name: next.name,
+            color: next.color
+          });
+          return next;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.categories[idx] = next;
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return next;
     }
 
     async deleteCategory(categoryId) {
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('categories').delete().eq('id', categoryId);
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          const batch = this.db.batch();
+          batch.delete(this._userCol('categories').doc(categoryId));
+          this.data.expenses.filter((e) => e.category_id === categoryId).forEach((e) => {
+            batch.delete(this._userCol('expenses').doc(e.id));
+          });
+          await batch.commit();
+          return;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
       this.data.categories = this.data.categories.filter((c) => c.id !== categoryId);
       this.data.expenses = this.data.expenses.filter((e) => e.category_id !== categoryId);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
     }
 
@@ -684,7 +817,7 @@
       const orderMap = new Map();
       orderedIds.forEach((id, idx) => orderMap.set(id, idx));
 
-      // Optimistic local update
+      // Optimistic local update for instant UI responsiveness
       this.data.categories.forEach((c) => {
         if (c.month_id === monthId && orderMap.has(c.id)) {
           c.sort_order = orderMap.get(c.id);
@@ -693,13 +826,16 @@
       if (this.mode === 'local') this._saveLocal();
       this.emit();
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const promises = orderedIds.map((id, idx) =>
-          this.supabase.from('categories').update({ sort_order: idx }).eq('id', id)
-        );
-        const results = await Promise.all(promises);
-        const failed = results.find((r) => r.error);
-        if (failed) throw failed.error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          const batch = this.db.batch();
+          orderedIds.forEach((id, idx) => {
+            batch.update(this._userCol('categories').doc(id), { sort_order: idx });
+          });
+          await batch.commit();
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
     }
 
@@ -730,27 +866,30 @@
         id: U.uuid(),
         month_id: monthId,
         category_id: categoryId,
-        description: String(description || '').trim() || cat.name,
+        description: (String(description || '').trim() || cat.name).slice(0, 200),
         amount: parsedAmount,
-        date: date || U.getTodayISO(),
+        date: String(date || U.getTodayISO()).slice(0, 20),
         created_at: new Date().toISOString()
       };
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('expenses').insert({
-          id: item.id,
-          user_id: this.user.id,
-          month_id: item.month_id,
-          category_id: item.category_id,
-          description: item.description,
-          amount: item.amount,
-          date: item.date
-        });
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('expenses').doc(item.id).set({
+            month_id: item.month_id,
+            category_id: item.category_id,
+            description: item.description,
+            amount: item.amount,
+            date: item.date,
+            created_at: item.created_at
+          });
+          return item;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.expenses.push(item);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return item;
     }
@@ -767,42 +906,49 @@
       const next = {
         ...current,
         category_id: nextCatId,
-        description: updates.description !== undefined ? (String(updates.description).trim() || (cat ? cat.name : '')) : current.description,
+        description: updates.description !== undefined
+          ? (String(updates.description).trim() || (cat ? cat.name : '')).slice(0, 200)
+          : current.description,
         amount: nextAmount,
-        date: updates.date || current.date
+        date: String(updates.date || current.date).slice(0, 20)
       };
 
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase
-          .from('expenses')
-          .update({
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('expenses').doc(expenseId).update({
             category_id: next.category_id,
             description: next.description,
             amount: next.amount,
             date: next.date
-          })
-          .eq('id', expenseId);
-        if (error) throw error;
+          });
+          return next;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
 
       this.data.expenses[idx] = next;
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
       return next;
     }
 
     async deleteExpense(expenseId) {
-      if (this.mode === 'cloud' && this.supabase && this.user) {
-        const { error } = await this.supabase.from('expenses').delete().eq('id', expenseId);
-        if (error) throw error;
+      if (this.mode === 'cloud' && this.db && this.user) {
+        try {
+          await this._userCol('expenses').doc(expenseId).delete();
+          return;
+        } catch (err) {
+          throw new Error(translateFirebaseError(err));
+        }
       }
       this.data.expenses = this.data.expenses.filter((e) => e.id !== expenseId);
-      if (this.mode === 'local') this._saveLocal();
+      this._saveLocal();
       this.emit();
     }
 
     // -------------------------------------------------------------------------
-    // JSON Backup Export / Import (Local Mode)
+    // JSON Backup Export / Import
     // -------------------------------------------------------------------------
     exportJSON() {
       return JSON.stringify({

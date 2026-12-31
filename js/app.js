@@ -178,8 +178,8 @@
     const balanceClass = summary.balance >= 0 ? 'balance-pos' : 'balance-neg';
     const pctClamped = Math.min(100, Math.max(0, summary.committedPercent));
     const overBudget = summary.totalIncome > 0 && summary.totalExpenses > summary.totalIncome;
-    const supaCfg = store.getSupabaseConfig();
-    const showCloudBanner = supaCfg.configured && store.mode !== 'cloud';
+    const cloudCfg = store.getCloudConfig();
+    const showCloudBanner = cloudCfg.configured && store.mode !== 'cloud';
 
     el.appContent.innerHTML = `
       ${showCloudBanner ? `
@@ -1081,33 +1081,32 @@
   }
 
   // =========================================================================
-  // Cloud Sync (Supabase) & Backup Modal
+  // Cloud Sync (Firebase Firestore em Tempo Real) & Backup Modal
   // =========================================================================
   function openCloudModal(initialTab) {
     let activeTab = initialTab || 'cloud';
 
     function renderCloudModalContent(body) {
-      const cfg = store.getSupabaseConfig();
-      const supaLoaded = Boolean(global.supabase && typeof global.supabase.createClient === 'function');
+      const cfg = store.getCloudConfig();
 
       let tabBody = '';
 
       if (activeTab === 'cloud') {
-        if (!supaLoaded) {
+        if (!cfg.sdkLoaded) {
           tabBody = `
             <div class="info-banner warn">
-              ⚠️ Você parece estar offline (biblioteca do Supabase não carregou). Seus dados continuam funcionando normalmente no <strong>Modo Local</strong>.
+              ⚠️ Você parece estar offline (biblioteca do Firebase não carregou). Seus dados continuam funcionando normalmente no <strong>Modo Local</strong>.
             </div>
           `;
         } else if (store.mode === 'cloud' && store.user) {
           tabBody = `
             <div class="info-banner success">
-              ✅ <strong>Sincronização na Nuvem Ativa!</strong><br/>
-              Conectado como <strong>${U.escapeHtml(store.user.email)}</strong>. Tudo que você lançar no PC aparece no celular e vice-versa.
+              ✅ <strong>Sincronização em Tempo Real Ativa (Firebase)!</strong><br/>
+              Conectado como <strong>${U.escapeHtml(store.user.email)}</strong>. Tudo que você lançar no celular aparece instantaneamente no PC e vice-versa (sem pausa por inatividade).
             </div>
 
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <button type="button" class="btn btn-primary" id="btnSyncNow">🔄 Sincronizar Agora</button>
+              <button type="button" class="btn btn-primary" id="btnSyncNow">🔄 Atualizar Conexão</button>
               ${store.hasLocalData() ? `<button type="button" class="btn btn-soft" id="btnMigrateLocal">⬆️ Enviar dados salvos no Modo Local para a Nuvem</button>` : ''}
               <button type="button" class="btn btn-danger-ghost" id="btnSignOut">Sair da Conta</button>
             </div>
@@ -1115,7 +1114,7 @@
         } else if (cfg.configured) {
           tabBody = `
             <div class="info-banner">
-              ☁️ <strong>Supabase conectado!</strong> Entre na sua conta ou crie uma nova para sincronizar PC e celular.
+              ☁️ <strong>Nuvem Firebase pronta!</strong> Entre na sua conta ou clique em <strong>Criar Conta</strong> com seu e-mail e senha para sincronizar PC e celular em tempo real.
             </div>
             <form id="formAuth">
               <div class="form-group">
@@ -1127,37 +1126,19 @@
                 <input id="authPass" type="password" class="form-input" minlength="6" placeholder="••••••" required />
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-                <button type="submit" class="btn btn-primary" style="flex:1;" data-action="signin">Entrar</button>
+                <button type="submit" class="btn btn-primary" style="flex:1;" id="btnSignInSubmit">Entrar</button>
                 <button type="button" class="btn btn-soft" style="flex:1;" id="btnSignUp">Criar Conta</button>
               </div>
+              <div style="margin-top:10px;text-align:center;">
+                <button type="button" id="btnResetPass" style="background:none;border:none;color:var(--text-secondary);font-size:12.5px;text-decoration:underline;">Esqueci minha senha</button>
+              </div>
             </form>
-            ${!cfg.fromFile ? `
-              <div class="divider"></div>
-              <button type="button" class="btn btn-ghost btn-sm" id="btnEditSupaCfg">Alterar URL / Chave do Supabase</button>
-            ` : ''}
           `;
         } else {
           tabBody = `
-            <div class="info-banner">
-              📱 <strong>Sincronize PC e Celular gratuitamente com Supabase:</strong><br/>
-              1. Crie um projeto gratuito em <strong>supabase.com</strong>.<br/>
-              2. No <strong>SQL Editor</strong>, cole o arquivo <code>supabase/schema.sql</code> e clique em Run.<br/>
-              3. Em <strong>Project Settings → API</strong>, copie a <strong>Project URL</strong> e a chave <strong>anon public</strong> abaixo (ou salve em <code>js/config.js</code> antes de publicar).
+            <div class="info-banner warn">
+              ⚙️ Configuração do Firebase não encontrada em <code>js/config.js</code>. O aplicativo continua funcionando normalmente no <strong>Modo Local</strong>.
             </div>
-            <form id="formSupaConfig">
-              <div class="form-group">
-                <label class="form-label" for="supaUrl">Supabase Project URL</label>
-                <input id="supaUrl" type="url" class="form-input" placeholder="https://seu-projeto.supabase.co" value="${U.escapeHtml(cfg.url)}" required />
-              </div>
-              <div class="form-group">
-                <label class="form-label" for="supaKey">Supabase Anon Public Key</label>
-                <input id="supaKey" type="text" class="form-input" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..." value="${U.escapeHtml(cfg.anonKey)}" required />
-              </div>
-              <div class="modal-footer">
-                <button type="button" class="btn btn-ghost" id="btnCancelModal">Continuar no Modo Local</button>
-                <button type="submit" class="btn btn-primary">Conectar Supabase</button>
-              </div>
-            </form>
           `;
         }
       } else {
@@ -1192,31 +1173,6 @@
         });
       });
 
-      const cancelBtn = body.querySelector('#btnCancelModal');
-      if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
-
-      // Form Supabase Config
-      const cfgForm = body.querySelector('#formSupaConfig');
-      if (cfgForm) {
-        cfgForm.addEventListener('submit', (e) => {
-          e.preventDefault();
-          const url = body.querySelector('#supaUrl').value.trim();
-          const key = body.querySelector('#supaKey').value.trim();
-          store.saveSupabaseConfig(url, key);
-          showToast('Supabase configurado! Agora faça login ou crie sua conta.', 'success');
-          renderCloudModalContent(body);
-        });
-      }
-
-      // Edit Supabase Config
-      const editCfgBtn = body.querySelector('#btnEditSupaCfg');
-      if (editCfgBtn) {
-        editCfgBtn.addEventListener('click', () => {
-          store.saveSupabaseConfig('', '');
-          renderCloudModalContent(body);
-        });
-      }
-
       // Auth Form
       const authForm = body.querySelector('#formAuth');
       if (authForm) {
@@ -1224,12 +1180,15 @@
           e.preventDefault();
           const email = body.querySelector('#authEmail').value.trim();
           const pass = body.querySelector('#authPass').value;
+          const btn = body.querySelector('#btnSignInSubmit');
+          if (btn) btn.disabled = true;
           try {
             await store.signIn(email, pass);
-            showToast('Conectado à nuvem com sucesso!', 'success');
+            showToast('Conectado à nuvem em tempo real!', 'success');
             closeModal();
           } catch (err) {
             showToast(err.message || 'E-mail ou senha inválidos.', 'error');
+            if (btn) btn.disabled = false;
           }
         });
 
@@ -1242,16 +1201,31 @@
               showToast('Informe um e-mail válido e senha com pelo menos 6 caracteres.', 'error');
               return;
             }
+            signUpBtn.disabled = true;
             try {
-              const res = await store.signUp(email, pass);
-              if (res.session) {
-                showToast('Conta criada e conectada!', 'success');
-                closeModal();
-              } else {
-                showToast('Conta criada! Verifique seu e-mail para confirmar (ou desative a confirmação de e-mail no Supabase).', 'success');
-              }
+              await store.signUp(email, pass);
+              showToast('Conta criada e sincronização ativada!', 'success');
+              closeModal();
             } catch (err) {
               showToast(err.message || 'Erro ao criar conta.', 'error');
+              signUpBtn.disabled = false;
+            }
+          });
+        }
+
+        const resetBtn = body.querySelector('#btnResetPass');
+        if (resetBtn) {
+          resetBtn.addEventListener('click', async () => {
+            const email = body.querySelector('#authEmail').value.trim();
+            if (!email) {
+              showToast('Digite seu e-mail acima para receber o link de redefinição de senha.', 'error');
+              return;
+            }
+            try {
+              await store.sendPasswordReset(email);
+              showToast('E-mail de redefinição de senha enviado! Confira sua caixa de entrada.', 'success');
+            } catch (err) {
+              showToast(err.message || 'Erro ao enviar e-mail.', 'error');
             }
           });
         }
@@ -1263,7 +1237,7 @@
         syncNowBtn.addEventListener('click', async () => {
           try {
             await store.syncFromCloud();
-            showToast('Dados sincronizados com a nuvem!', 'success');
+            showToast('Sincronização em tempo real atualizada!', 'success');
           } catch (err) {
             showToast(err.message || 'Erro ao sincronizar.', 'error');
           }
@@ -1355,20 +1329,6 @@
 
   store.subscribe(render);
 
-  let lastAutoSyncAt = 0;
-  function maybeAutoSync() {
-    if (store.mode !== 'cloud' || !store.user || store.syncing) return;
-    if (document.visibilityState === 'hidden') return;
-    const now = Date.now();
-    if (now - lastAutoSyncAt < 5000) return;
-    lastAutoSyncAt = now;
-    store.syncFromCloud().catch(() => {});
-  }
-
-  document.addEventListener('visibilitychange', maybeAutoSync);
-  window.addEventListener('focus', maybeAutoSync);
-  window.addEventListener('online', maybeAutoSync);
-
   async function bootstrap() {
     initTheme();
     U.syncCurrentTime();
@@ -1376,7 +1336,6 @@
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
     await store.init();
-    lastAutoSyncAt = Date.now();
     render();
   }
 

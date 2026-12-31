@@ -1,0 +1,212 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Financi (Personal Finance PWA)
+// ===============================================================
+//
+// All user data is strictly isolated under virtual parent path
+// `users/{userId}`. The `users/{userId}` document itself is never
+// read or written by the application and is explicitly denied.
+//
+// 1. Collection: users/{userId}/months/{monthId}
+//    Fields (all required, no extraneous fields permitted):
+//      - year: int (2000 <= year <= 2100)
+//      - month: int (1 <= month <= 12)
+//      - created_at: string (size <= 40, immutable on update)
+//
+// 2. Collection: users/{userId}/incomes/{incomeId}
+//    Fields (all required, no extraneous fields permitted):
+//      - month_id: string (1..64, immutable on update)
+//      - title: string (1..120)
+//      - amount: int | float (0 <= amount <= 1000000000)
+//      - day_of_month: int (1 <= day_of_month <= 31)
+//      - date: string (size <= 20)
+//      - notes: string (size <= 500)
+//      - sort_order: int (0 <= sort_order <= 10000)
+//      - created_at: string (size <= 40, immutable on update)
+//
+// 3. Collection: users/{userId}/categories/{categoryId}
+//    Fields (all required, no extraneous fields permitted):
+//      - month_id: string (1..64, immutable on update)
+//      - name: string (1..80)
+//      - color: string (1..30)
+//      - sort_order: int (0 <= sort_order <= 10000)
+//      - created_at: string (size <= 40, immutable on update)
+//
+// 4. Collection: users/{userId}/expenses/{expenseId}
+//    Fields (all required, no extraneous fields permitted):
+//      - month_id: string (1..64, immutable on update)
+//      - category_id: string (1..64, mutable on update for recategorization)
+//      - description: string (size <= 200)
+//      - amount: int | float (0 < amount <= 1000000000)
+//      - date: string (1..20)
+//      - created_at: string (size <= 40, immutable on update)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Verify request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verify authenticated user matches the path owner {userId}
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Enforce exact schema: all required fields present and no extraneous fields
+    function hasExactFields(data, fields) {
+      return data.keys().hasAll(fields) && data.keys().hasOnly(fields);
+    }
+
+    // Validate string type and inclusive length bounds
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate integer type and inclusive numeric range
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    // Validate numeric (int or float) type and inclusive range (rejects NaN/Infinity)
+    function isValidNumberRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    // Validate strictly positive numeric (int or float) type with upper bound
+    function isValidPositiveNumberRange(val, maxVal) {
+      return (val is int || val is float) && val > 0 && val <= maxVal;
+    }
+
+    // Ensure specified immutable fields are not modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on BOTH create and update)
+    // ===============================================================
+
+    function isValidMonth(data) {
+      return hasExactFields(data, ['year', 'month', 'created_at']) &&
+             isValidIntRange(data.year, 2000, 2100) &&
+             isValidIntRange(data.month, 1, 12) &&
+             isValidString(data.created_at, 0, 40);
+    }
+
+    function isValidIncome(data) {
+      return hasExactFields(data, [
+               'month_id',
+               'title',
+               'amount',
+               'day_of_month',
+               'date',
+               'notes',
+               'sort_order',
+               'created_at'
+             ]) &&
+             isValidString(data.month_id, 1, 64) &&
+             isValidString(data.title, 1, 120) &&
+             isValidNumberRange(data.amount, 0, 1000000000) &&
+             isValidIntRange(data.day_of_month, 1, 31) &&
+             isValidString(data.date, 0, 20) &&
+             isValidString(data.notes, 0, 500) &&
+             isValidIntRange(data.sort_order, 0, 10000) &&
+             isValidString(data.created_at, 0, 40);
+    }
+
+    function isValidCategory(data) {
+      return hasExactFields(data, [
+               'month_id',
+               'name',
+               'color',
+               'sort_order',
+               'created_at'
+             ]) &&
+             isValidString(data.month_id, 1, 64) &&
+             isValidString(data.name, 1, 80) &&
+             isValidString(data.color, 1, 30) &&
+             isValidIntRange(data.sort_order, 0, 10000) &&
+             isValidString(data.created_at, 0, 40);
+    }
+
+    function isValidExpense(data) {
+      return hasExactFields(data, [
+               'month_id',
+               'category_id',
+               'description',
+               'amount',
+               'date',
+               'created_at'
+             ]) &&
+             isValidString(data.month_id, 1, 64) &&
+             isValidString(data.category_id, 1, 64) &&
+             isValidString(data.description, 0, 200) &&
+             isValidPositiveNumberRange(data.amount, 1000000000) &&
+             isValidString(data.date, 1, 20) &&
+             isValidString(data.created_at, 0, 40);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // The parent user document itself is not used by the application
+      allow read, write: if false;
+
+      match /months/{monthId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidMonth(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidMonth(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['created_at']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /incomes/{incomeId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidIncome(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidIncome(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['month_id', 'created_at']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidCategory(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidCategory(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['month_id', 'created_at']);
+        allow delete: if isOwner(userId);
+      }
+
+      match /expenses/{expenseId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidExpense(request.resource.data);
+        allow update: if isOwner(userId) &&
+                         isValidExpense(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['month_id', 'created_at']);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Strict default-deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

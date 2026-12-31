@@ -1,4 +1,4 @@
-const CACHE_NAME = 'financi-pwa-v3';
+const CACHE_NAME = 'financi-pwa-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -35,13 +35,13 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache Supabase API or Internet Time API requests
+  // Never cache Firebase API or Internet Time API requests
   if (
-    url.hostname.includes('supabase.co') ||
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('firebaseio.com') ||
+    url.hostname.includes('firebaseapp.com') ||
     url.hostname.includes('timeapi.io') ||
-    url.hostname.includes('worldtimeapi.org') ||
-    url.pathname.includes('/rest/v1/') ||
-    url.pathname.includes('/auth/v1/')
+    url.hostname.includes('worldtimeapi.org')
   ) {
     return;
   }

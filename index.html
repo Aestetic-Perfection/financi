@@ -36,7 +36,7 @@
           <button type="button" id="btnAddYear" class="btn-year-add" title="Adicionar outro ano">+</button>
         </div>
 
-        <button type="button" id="btnCloudSync" class="sync-pill" title="Configurar nuvem e backup">
+        <button type="button" id="btnCloudSync" class="sync-pill" title="Conta na nuvem e backup">
           <span class="sync-dot" aria-hidden="true"></span>
           <span class="sync-pill-text" id="syncPillLabel">Modo Local</span>
         </button>
@@ -75,8 +75,10 @@
   <!-- Toasts -->
   <div class="toast-container" id="toastContainer" aria-live="polite"></div>
 
-  <!-- Supabase JS v2 (carrega automaticamente quando online; funciona offline em Modo Local) -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
+  <!-- Firebase SDK (Auth + Cloud Firestore em tempo real; funciona offline em Modo Local) -->
+  <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-auth-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore-compat.js" defer></script>
   <script src="./js/config.js" defer></script>
   <script src="./js/utils.js" defer></script>
   <script src="./js/store.js" defer></script>
