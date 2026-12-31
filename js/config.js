@@ -1,14 +1,9 @@
 /**
  * Configuração do Supabase para sincronização na nuvem (PC <-> Celular).
- *
- * Você pode preencher aqui diretamente ANTES de publicar (ex: no Netlify Drop / Vercel),
- * OU configurar direto dentro do app clicando no botão "Nuvem / Sincronizar".
- *
- * Onde encontrar no Supabase:
- * Project Settings -> API -> Project URL e Project API keys (anon / public)
+ * Chave publishable pública (segura para front-end; proteção feita por RLS no banco).
  */
 window.FINANCI_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://chrupdcxhflfekggbsdt.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_MmuAuqvyfPgS5JN-Z5uEZg_pfHl7YmY',
   DEFAULT_YEAR: 2027
 };

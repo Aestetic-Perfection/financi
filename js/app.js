@@ -178,8 +178,20 @@
     const balanceClass = summary.balance >= 0 ? 'balance-pos' : 'balance-neg';
     const pctClamped = Math.min(100, Math.max(0, summary.committedPercent));
     const overBudget = summary.totalIncome > 0 && summary.totalExpenses > summary.totalIncome;
+    const supaCfg = store.getSupabaseConfig();
+    const showCloudBanner = supaCfg.configured && store.mode !== 'cloud';
 
     el.appContent.innerHTML = `
+      ${showCloudBanner ? `
+        <div class="cloud-cta-banner" role="region" aria-label="Sincronização na nuvem">
+          <div>
+            <strong>☁️ Sincronize automaticamente entre PC e Celular</strong>
+            <span>Entre ou crie sua conta gratuita para que tudo que você lançar apareça nos dois aparelhos.</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btnBannerLogin">Entrar / Criar Conta</button>
+        </div>
+      ` : ''}
+
       <div class="month-header">
         <div class="month-title-group">
           <h2>${U.escapeHtml(monthLabel)}</h2>
@@ -274,6 +286,8 @@
     `;
 
     // Wire events
+    const bannerLoginBtn = document.getElementById('btnBannerLogin');
+    if (bannerLoginBtn) bannerLoginBtn.addEventListener('click', () => openCloudModal('cloud'));
     document.getElementById('btnQuickAddExpense').addEventListener('click', () => openExpenseModal(null, null));
     document.getElementById('btnDeleteMonth').addEventListener('click', () => confirmDeleteMonth(activeMonth));
     document.getElementById('btnAddIncome').addEventListener('click', () => openIncomeModal(null));
@@ -1341,6 +1355,20 @@
 
   store.subscribe(render);
 
+  let lastAutoSyncAt = 0;
+  function maybeAutoSync() {
+    if (store.mode !== 'cloud' || !store.user || store.syncing) return;
+    if (document.visibilityState === 'hidden') return;
+    const now = Date.now();
+    if (now - lastAutoSyncAt < 5000) return;
+    lastAutoSyncAt = now;
+    store.syncFromCloud().catch(() => {});
+  }
+
+  document.addEventListener('visibilitychange', maybeAutoSync);
+  window.addEventListener('focus', maybeAutoSync);
+  window.addEventListener('online', maybeAutoSync);
+
   async function bootstrap() {
     initTheme();
     U.syncCurrentTime();
@@ -1348,6 +1376,7 @@
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
     await store.init();
+    lastAutoSyncAt = Date.now();
     render();
   }
 
