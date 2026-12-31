@@ -164,7 +164,7 @@
       el.appContent.innerHTML = `
         <div class="empty-state">
           <h3>Comece seu controle em ${state.activeYear}</h3>
-          <p>Crie o primeiro mês de ${state.activeYear}. Ele já virá preparado com os recebimentos do dia 5 e dia 20 e suas categorias.</p>
+          <p>Crie o primeiro mês de ${state.activeYear}. Ele já virá preparado com Dia 5, Dia 20, Vale Transporte, Vale Alimentação e suas categorias.</p>
           <button type="button" class="btn btn-primary" id="btnEmptyCreateMonth">+ Criar Primeiro Mês</button>
         </div>
       `;
@@ -241,7 +241,7 @@
             <div class="panel-header">
               <div>
                 <h3 class="panel-title">💰 Recebimentos</h3>
-                <p class="panel-subtitle">Valores recebidos no dia 5, dia 20 e entradas extras</p>
+                <p class="panel-subtitle">Dia 5, Dia 20, Vale Transporte, Vale Alimentação e entradas extras</p>
               </div>
               <button type="button" class="btn btn-income btn-sm" id="btnAddIncome">+ Recebimento</button>
             </div>
@@ -794,12 +794,16 @@
         const srcId = srcSelect.value;
         if (srcId) {
           const cats = store.getCategories(srcId);
+          const incs = store.getIncomes(srcId);
           const names = cats.map((c) => `<strong>${U.escapeHtml(c.name)}</strong>`).join(' → ');
+          const incNames = incs.length > 0
+            ? incs.map((i) => U.escapeHtml(i.title)).join(', ')
+            : 'Dia 5, Dia 20, Vale Transporte e Vale Alimentação';
           preview.innerHTML = cats.length > 0
-            ? `✨ Serão criadas automaticamente <strong>${cats.length} categorias</strong> na ordem exata: ${names}, além dos recebimentos (Dia 5 e Dia 20).`
-            : `✨ O novo mês será criado com os recebimentos padrão.`;
+            ? `✨ Serão criadas automaticamente <strong>${cats.length} categorias</strong> na ordem exata: ${names}, além dos recebimentos (${incNames}).`
+            : `✨ O novo mês será criado com os recebimentos (${incNames}).`;
         } else {
-          preview.innerHTML = `✨ O novo mês virá com <strong>Faculdade → Conta de Luz → Transporte</strong> e recebimentos <strong>Dia 5 e Dia 20</strong>.`;
+          preview.innerHTML = `✨ O novo mês virá com <strong>Faculdade → Conta de Luz → Transporte</strong> e recebimentos <strong>Dia 5, Dia 20, Vale Transporte e Vale Alimentação</strong>.`;
         }
       }
 
@@ -849,7 +853,7 @@
       <form id="formIncome">
         <div class="form-group">
           <label class="form-label" for="incTitle">Descrição</label>
-          <input id="incTitle" type="text" class="form-input" placeholder="Ex: Recebimento Dia 5, Salário, Freela" value="${U.escapeHtml(existing ? existing.title : '')}" required />
+          <input id="incTitle" type="text" class="form-input" placeholder="Ex: Recebimento Dia 5, Vale Transporte, Vale Alimentação, Freela" value="${U.escapeHtml(existing ? existing.title : '')}" required />
         </div>
         <div class="form-row">
           <div class="form-group">

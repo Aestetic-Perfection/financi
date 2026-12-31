@@ -14,7 +14,14 @@
 
   const DEFAULT_STARTER_INCOMES = [
     { title: 'Recebimento Dia 5', day_of_month: 5 },
-    { title: 'Recebimento Dia 20', day_of_month: 20 }
+    { title: 'Recebimento Dia 20', day_of_month: 20 },
+    { title: 'Vale Transporte', day_of_month: 1 },
+    { title: 'Vale Alimentação', day_of_month: 1 }
+  ];
+
+  const EXTRA_BENEFIT_INCOMES = [
+    { title: 'Vale Transporte', day_of_month: 1, match: /vale[\s-]*transporte/i },
+    { title: 'Vale Alimentação', day_of_month: 1, match: /vale[\s-]*alimenta/i }
   ];
 
   function translateFirebaseError(err) {
@@ -172,6 +179,8 @@
                 await this.createMonth(defaultYear, 1, null, { silent: true });
                 this.meta.seeded = true;
                 this._saveLocal();
+              } else {
+                await this._ensureBenefitsMigration('local');
               }
               this.emit();
             }
@@ -191,8 +200,75 @@
         await this.createMonth(defaultYear, 1, null, { silent: true });
         this.meta.seeded = true;
         this._saveLocal();
+      } else {
+        await this._ensureBenefitsMigration('local');
       }
       this.emit();
+    }
+
+    async _ensureBenefitsMigration(scopeKey) {
+      const flagKey = `financi_mig_vt_va_v1:${scopeKey}`;
+      try {
+        if (localStorage.getItem(flagKey) === '1') return;
+      } catch (_) {}
+
+      if (this.data.months.length === 0) {
+        try { localStorage.setItem(flagKey, '1'); } catch (_) {}
+        return;
+      }
+
+      const toAdd = [];
+      const nowIso = new Date().toISOString();
+
+      for (const m of this.data.months) {
+        const existing = this.getIncomes(m.id);
+        let nextOrder = existing.length;
+        for (const b of EXTRA_BENEFIT_INCOMES) {
+          const alreadyHas = existing.some((i) => b.match.test(String(i.title || '')));
+          if (!alreadyHas) {
+            toAdd.push({
+              id: U.uuid(),
+              month_id: m.id,
+              title: b.title,
+              amount: 0,
+              day_of_month: b.day_of_month,
+              date: U.makeDateISO(m.year, m.month, b.day_of_month),
+              notes: '',
+              sort_order: nextOrder++,
+              created_at: nowIso
+            });
+          }
+        }
+      }
+
+      if (toAdd.length > 0) {
+        if (this.mode === 'cloud' && this.db && this.user) {
+          try {
+            const batch = this.db.batch();
+            toAdd.forEach((item) => {
+              batch.set(this._userCol('incomes').doc(item.id), {
+                month_id: item.month_id,
+                title: item.title,
+                amount: item.amount,
+                day_of_month: item.day_of_month,
+                date: item.date,
+                notes: item.notes,
+                sort_order: item.sort_order,
+                created_at: item.created_at
+              });
+            });
+            await batch.commit();
+          } catch (e) {
+            console.warn('Falha ao adicionar VT/VA na nuvem:', e);
+            return;
+          }
+        } else {
+          this.data.incomes.push(...toAdd);
+          this._saveLocal();
+        }
+      }
+
+      try { localStorage.setItem(flagKey, '1'); } catch (_) {}
     }
 
     async _startRealtimeSync() {
@@ -216,9 +292,12 @@
               try {
                 const defaultYear = (global.FINANCI_CONFIG && global.FINANCI_CONFIG.DEFAULT_YEAR) || 2027;
                 await this.createMonth(defaultYear, 1, null, { silent: true });
+                try { localStorage.setItem(`financi_mig_vt_va_v1:${this.user.uid}`, '1'); } catch (_) {}
               } catch (e) {
                 console.warn('Seed inicial na nuvem falhou:', e);
               }
+            } else {
+              await this._ensureBenefitsMigration(this.user.uid);
             }
             this.emit();
             resolve();
