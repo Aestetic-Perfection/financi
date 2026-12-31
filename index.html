@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Financi" />
+  <title>Financi — Controle Financeiro Pessoal</title>
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">R$</div>
+        <div class="brand-text">
+          <h1>Financi</h1>
+          <span>Controle Financeiro Pessoal</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="year-selector" title="Selecionar ano">
+          <select id="yearSelect" aria-label="Ano"></select>
+          <button type="button" id="btnAddYear" class="btn-year-add" title="Adicionar outro ano">+</button>
+        </div>
+
+        <button type="button" id="btnCloudSync" class="sync-pill" title="Configurar nuvem e backup">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span class="sync-pill-text" id="syncPillLabel">Modo Local</span>
+        </button>
+
+        <button type="button" id="btnThemeToggle" class="icon-btn" title="Alternar tema claro/escuro" aria-label="Alternar tema">
+          <span id="themeIcon">☀️</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Barra de Meses -->
+    <section class="month-bar" aria-label="Meses do ano">
+      <div class="month-pills" id="monthPills"></div>
+      <button type="button" id="btnNewMonth" class="btn btn-primary">
+        <span>+ Novo Mês</span>
+      </button>
+    </section>
+
+    <!-- Conteúdo dinâmico do mês ativo -->
+    <div id="appContent"></div>
+  </main>
+
+  <!-- Modal Genérico -->
+  <div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+    <div class="modal" id="modalDialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modalTitle">Modal</h3>
+        <button type="button" class="mini-btn" id="btnCloseModal" aria-label="Fechar">✕</button>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toasts -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <!-- Supabase JS v2 (carrega automaticamente quando online; funciona offline em Modo Local) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js" defer></script>
+  <script src="./js/config.js" defer></script>
+  <script src="./js/utils.js" defer></script>
+  <script src="./js/store.js" defer></script>
+  <script src="./js/chart.js" defer></script>
+  <script src="./js/app.js" defer></script>
+</body>
+</html>
